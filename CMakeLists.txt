@@ -35,6 +35,7 @@ add_executable(pdp1105-console-adapter
     src/SimpleDataSource.cpp
     src/TerminalMode.cpp
     src/UploadFileMode.cpp
+    src/XmodemSender.cpp
     src/Utils.cpp
     external/async_xmodem/xmodem_server.c
 )

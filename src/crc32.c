@@ -25,11 +25,18 @@
 
 uint32_t crc32(const uint8_t * buf, size_t len)
 {
+    return crc32_update(0, buf, len);
+}
+
+/* Continue a CRC-32 computation.  'prev' is the CRC of the preceding data
+   (0 to start), allowing data to be checksummed in several pieces. */
+uint32_t crc32_update(uint32_t prev, const uint8_t * buf, size_t len)
+{
     uint32_t i, j;
     uint32_t byte, crc, mask;
  
     i = 0;
-    crc = 0xFFFFFFFF;
+    crc = ~prev;
     while (i < len) {
        byte = buf[i];            // Get next byte.
        crc = crc ^ byte;

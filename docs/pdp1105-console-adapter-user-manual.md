@@ -523,6 +523,36 @@ Once a new file library image has been created, the process to flash the library
 - After a moment, the virtual drive will disappear and the Console Adapter will reboot.
 - Once the device finishes rebooting, the new file library is available for use.
 
+### Managing the File Library at Runtime
+
+Files can also be added to, exported from and deleted from the library without reflashing, using the **File library** option of the Main Menu (key sequence: `CTRL+^ f`):
+
+```
+*** 3/36 files, up to 912384 bytes free
+
+*** FILE LIBRARY:
+  u) Upload file to library via XMODEM
+  s) Save previously uploaded file
+  e) Export file via XMODEM
+  d) Delete file
+  c) Compact library (reclaim deleted)
+  -----
+  ESC) Return to terminal mode
+```
+
+- **Upload** receives a file via XMODEM (as in the Mount/Load menus), then asks for a file name and writes it to flash. If the name already exists the old file is replaced.
+- **Save previously uploaded file** stores a file that was previously uploaded via the Mount/Load menus.
+- **Export** sends a library file to the host using XMODEM (checksum or CRC). Exported files can be uploaded again, e.g. to copy the library to another adapter. Start the XMODEM receive on the host after selecting the file.
+- **Delete** marks a file as deleted. The flash space of a deleted file is not available until the library is compacted.
+- **Compact** rewrites the library without the deleted files, reclaiming their space. A mounted library tape is unmounted. Do not power off the adapter while compacting (it can take several seconds); an interrupted compaction can damage the library, which can then be restored by flashing a library image.
+
+File menus show the format of each file next to its name:
+
+- `LDA @001000` — absolute loader (LDA) paper tape with start address 001000 (`LDA` alone if the tape has no start address)
+- `BIN` — raw binary image (loaded using a load address you supply)
+
+The format is detected from the file contents, so a name like `foo-start-1000` is not needed, but can still be used as a reminder.
+
 ## Copyright
 
 Copyright 2025 Jay Logue

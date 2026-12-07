@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 extern uint32_t crc32(const uint8_t * buf, size_t len);
+extern uint32_t crc32_update(uint32_t prev, const uint8_t * buf, size_t len);
 
 #ifdef __cplusplus
 }
