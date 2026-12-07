@@ -25,6 +25,9 @@
 AuxPort gAuxPort;
 
 SerialConfig AuxPort::sConfig = { AUX_DEFAULT_BAUD_RATE, 8, 1, SerialConfig::PARITY_NONE };
+uint8_t AuxPort::sTXBuf[AuxPort::kTXBufSize];
+uint32_t AuxPort::sTXHead;
+uint32_t AuxPort::sTXTail;
 
 void AuxPort::Init(void)
 {

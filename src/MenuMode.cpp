@@ -25,6 +25,7 @@
 #include "LDADataSource.h"
 #include "SimpleDataSource.h"
 #include "UploadFileMode.h"
+#include "XmodemSender.h"
 #include "Settings.h"
 #include "Menu.h"
 
@@ -38,8 +39,16 @@ static void LoadLDAFile(Port& uiPort, const char * fileName, const uint8_t * fil
 static void LoadSimpleFile(Port& uiPort, const char * fileName, const uint8_t * fileData, size_t fileLen);
 static void UploadAndLoadFile(Port& uiPort);
 static void LoadPreviouslyUploadedFile(Port& uiPort);
-static char SelectFile(Port& uiPort, const char * title, bool includeBootstrap);
-static const Menu * BuildFileMenu(const char * title, bool includeBootstrap);
+static char SelectFile(Port& uiPort, const char * title, bool includeBootstrap, bool libraryOnly = false);
+static const Menu * BuildFileMenu(const char * title, bool includeBootstrap, bool libraryOnly = false);
+static void FileLibraryMenu(Port& uiPort);
+static int SelectLibraryFile(Port& uiPort, const char * title);
+static void SaveUploadedFile(Port& uiPort);
+static void ExportFile(Port& uiPort);
+static void DeleteFile(Port& uiPort);
+static void CompactLibrary(Port& uiPort);
+static const char * DescribeFile(const uint8_t * fileData, size_t fileLen, char * buf, size_t bufSize);
+static bool GetString(Port& uiPort, char * buf, size_t bufSize);
 static void SettingsMenu(Port& uiPort);
 static void DiagMenu(Port& uiPort);
 static void EnableTransparentMode(Port& uiPort);
@@ -59,6 +68,7 @@ void MenuMode(Port& uiPort)
         { 'u', "Unmount paper tape"             },
         { 's', "Adapter status"                 },
         { 'l', "Load file using M93xx console"  },
+        { 'f', "File library"                   },
         { 'S', "Adapter settings"               },
         { 'v', "Adapter version"                },
         MenuItem::SEPARATOR(),
@@ -94,6 +104,9 @@ void MenuMode(Port& uiPort)
         break;
     case 'l':
         LoadFile(uiPort);
+        break;
+    case 'f':
+        FileLibraryMenu(uiPort);
         break;
     case 'S':
         SettingsMenu(uiPort);
@@ -354,19 +367,21 @@ void LoadPreviouslyUploadedFile(Port& uiPort)
     }
 }
 
-char SelectFile(Port& uiPort, const char * title, bool includeBootstrap)
+char SelectFile(Port& uiPort, const char * title, bool includeBootstrap, bool libraryOnly)
 {
-    const Menu * fileMenu = BuildFileMenu(title, includeBootstrap);
+    const Menu * fileMenu = BuildFileMenu(title, includeBootstrap, libraryOnly);
     fileMenu->Show(uiPort);
     return fileMenu->GetSelection(uiPort);
 }
 
-const Menu * BuildFileMenu(const char * title, bool includeBootstrap)
+const Menu * BuildFileMenu(const char * title, bool includeBootstrap, bool libraryOnly)
 {
     static MenuItem sMenuItems[MAX_FILES + 10];
+    static char sNames[MAX_FILES][MAX_FILE_NAME_LEN + 1];
+    static char sTypes[MAX_FILES][24];
     static Menu sMenu = {
         .Items = sMenuItems,
-        .NumCols = 2,
+        .NumCols = 1,
         .ColWidth = -1,
         .ColMargin = 2
     };
@@ -378,7 +393,15 @@ const Menu * BuildFileMenu(const char * title, bool includeBootstrap)
     size_t numFiles = FileLib::NumFiles();
     if (numFiles > 0) {
         for (size_t i = 0; i < numFiles; i++) {
-            *item++ = (MenuItem) { FileIndexToSelector(i), FileLib::GetFileName(i) };
+            const char * fileName;
+            const uint8_t * fileData;
+            size_t fileLen;
+            FileLib::GetFile(i, fileName, fileData, fileLen);
+            snprintf(sNames[i], sizeof(sNames[i]), "%.*s", MAX_FILE_NAME_LEN, fileName);
+            *item++ = (MenuItem) {
+                FileIndexToSelector(i), sNames[i],
+                DescribeFile(fileData, fileLen, sTypes[i], sizeof(sTypes[i]))
+            };
         }
     }
     else {
@@ -387,15 +410,17 @@ const Menu * BuildFileMenu(const char * title, bool includeBootstrap)
 
     *item++ = MenuItem::SEPARATOR();
 
-    *item++ = (MenuItem){ 'A', "Absolute Loader" };
+    if (!libraryOnly) {
+        *item++ = (MenuItem){ 'A', "Absolute Loader" };
 
-    if (includeBootstrap) {
-        *item++ = (MenuItem){ 'B', "Bootstrap Loader" };
-    }
+        if (includeBootstrap) {
+            *item++ = (MenuItem){ 'B', "Bootstrap Loader" };
+        }
 
-    *item++ = (MenuItem){ 'X', "Upload file via XMODEM" };
-    if (gUploadedFileLen != 0) {
-        *item++ = (MenuItem){ 'P', "Previously uploaded file" };
+        *item++ = (MenuItem){ 'X', "Upload file via XMODEM" };
+        if (gUploadedFileLen != 0) {
+            *item++ = (MenuItem){ 'P', "Previously uploaded file" };
+        }
     }
 
     *item++ = (MenuItem){ '\e', "Return to terminal mode" };
@@ -405,6 +430,246 @@ const Menu * BuildFileMenu(const char * title, bool includeBootstrap)
     *item++ = MenuItem::END();
 
     return &sMenu;
+}
+
+// Describe the format of a file: "LDA @start" for absolute loader (LDA) tapes,
+// "BIN" for raw binary images.
+const char * DescribeFile(const uint8_t * fileData, size_t fileLen, char * buf, size_t bufSize)
+{
+    if (LDAReader::IsValidLDAFile(fileData, fileLen)) {
+        LDAReader reader(fileData, fileLen);
+        while (reader.NextBlock()) { }
+        if ((reader.mStartAddr & 1) == 0) {
+            snprintf(buf, bufSize, "LDA @%06o", (unsigned)reader.mStartAddr);
+        }
+        else {
+            snprintf(buf, bufSize, "LDA @------");
+        }
+    }
+    else {
+        snprintf(buf, bufSize, "BIN");
+    }
+    return buf;
+}
+
+void FileLibraryMenu(Port& uiPort)
+{
+    static const MenuItem sMenuItems[] = {
+        { 'l', "List files"                        },
+        { 'u', "Upload file to library via XMODEM" },
+        { 's', "Save previously uploaded file"     },
+        { 'e', "Export file via XMODEM"            },
+        { 'd', "Delete file"                       },
+        { 'c', "Compact library (reclaim deleted)" },
+        MenuItem::SEPARATOR(),
+        { '\e', "Return to terminal mode"          },
+        MenuItem::HIDDEN(CTRL_C),
+        MenuItem::END()
+    };
+    static const Menu sMenu = {
+        .Title = "FILE LIBRARY:",
+        .Items = sMenuItems,
+        .NumCols = 1,
+        .ColWidth = -1,
+        .ColMargin = 2
+    };
+
+    uiPort.Printf("\r\n" TITLE_PREFIX "%u/%u files, up to %u bytes free\r\n",
+        (unsigned)FileLib::NumFiles(), (unsigned)MAX_FILES, (unsigned)FileLib::FreeSpace());
+
+    sMenu.Show(uiPort);
+
+    switch (sMenu.GetSelection(uiPort)) {
+    case 'l':
+        BuildFileMenu("FILE LIBRARY CONTENTS:", false, true)->Show(uiPort);
+        break;
+    case 'u':
+        if (UploadFileMode(uiPort)) {
+            SaveUploadedFile(uiPort);
+        }
+        break;
+    case 's':
+        if (gUploadedFileLen == 0) {
+            uiPort.Write(TITLE_PREFIX "NO UPLOADED FILE\r\n");
+        }
+        else {
+            SaveUploadedFile(uiPort);
+        }
+        break;
+    case 'e':
+        ExportFile(uiPort);
+        break;
+    case 'd':
+        DeleteFile(uiPort);
+        break;
+    case 'c':
+        CompactLibrary(uiPort);
+        break;
+    default:
+        break;
+    }
+}
+
+int SelectLibraryFile(Port& uiPort, const char * title)
+{
+    char sel = SelectFile(uiPort, title, false, true);
+    if (sel == CTRL_C || sel == '\e' || sel == 0 || sel == '-') {
+        return -1;
+    }
+    size_t index = SelectorToFileIndex(sel);
+    return (index < FileLib::NumFiles()) ? (int)index : -1;
+}
+
+void SaveUploadedFile(Port& uiPort)
+{
+    // Drop XMODEM padding.  For files that are valid LDA files, keep the
+    // padding if removing it would break the file.
+    size_t storeLen = gUploadedFileLen;
+    while (storeLen > 0 && gUploadedFile[storeLen - 1] == '\x1A') {
+        storeLen--;
+    }
+    if (LDAReader::IsValidLDAFile(gUploadedFile, gUploadedFileLen) &&
+        !LDAReader::IsValidLDAFile(gUploadedFile, storeLen)) {
+        storeLen = gUploadedFileLen;
+    }
+
+    char desc[24];
+    DescribeFile(gUploadedFile, storeLen, desc, sizeof(desc));
+    uiPort.Printf(TITLE_PREFIX "SAVE TO LIBRARY: %u bytes, %s\r\n", (unsigned)storeLen, desc);
+
+    char name[MAX_FILE_NAME_LEN];
+    uiPort.Write(INPUT_PROMPT "INPUT FILE NAME (empty to cancel): ");
+    if (!GetString(uiPort, name, sizeof(name)) || name[0] == 0) {
+        uiPort.Write(TITLE_PREFIX "NOT SAVED\r\n");
+        return;
+    }
+
+    int oldIndex = FileLib::Find(name);
+    if (oldIndex >= 0) {
+        bool overwrite = false;
+        uiPort.Write(INPUT_PROMPT "FILE EXISTS. REPLACE IT? (y/n): ");
+        if (!GetYesNo(uiPort, overwrite, false) || !overwrite) {
+            uiPort.Write(TITLE_PREFIX "NOT SAVED\r\n");
+            return;
+        }
+    }
+
+    uiPort.Write(TITLE_PREFIX "WRITING FLASH...\r\n");
+
+    // The new file is added before the old one is removed, so a failure
+    // never loses the existing file.
+    switch (FileLib::Add(name, gUploadedFile, storeLen)) {
+    case FileLib::kOk:
+        if (oldIndex >= 0) {
+            FileLib::Remove((size_t)oldIndex);
+        }
+        uiPort.Printf(TITLE_PREFIX "SAVED '%s' (%u bytes free)\r\n", name, (unsigned)FileLib::FreeSpace());
+        break;
+    case FileLib::kTooManyFiles:
+        uiPort.Printf(TITLE_PREFIX "NOT SAVED: Library holds the maximum of %u files\r\n", (unsigned)MAX_FILES);
+        break;
+    case FileLib::kNoSpace:
+        uiPort.Printf(TITLE_PREFIX "NOT SAVED: Not enough space (%u bytes free; space of deleted files is not reused)\r\n",
+            (unsigned)FileLib::FreeSpace());
+        break;
+    case FileLib::kEmptyFile:
+        uiPort.Write(TITLE_PREFIX "NOT SAVED: File is empty\r\n");
+        break;
+    default:
+        uiPort.Write(TITLE_PREFIX "NOT SAVED: Invalid file name\r\n");
+        break;
+    }
+}
+
+void ExportFile(Port& uiPort)
+{
+    const char * fileName;
+    const uint8_t * fileData;
+    size_t fileLen;
+
+    int index = SelectLibraryFile(uiPort, "EXPORT FILE:");
+    if (index >= 0 && FileLib::GetFile((size_t)index, fileName, fileData, fileLen)) {
+        XmodemSend(uiPort, fileData, fileLen);
+    }
+}
+
+void DeleteFile(Port& uiPort)
+{
+    int index = SelectLibraryFile(uiPort, "DELETE FILE:");
+    if (index < 0) {
+        return;
+    }
+
+    bool confirmed = false;
+    uiPort.Printf(INPUT_PROMPT "DELETE '%.*s'? (y/n): ", MAX_FILE_NAME_LEN, FileLib::GetFileName((size_t)index));
+    if (GetYesNo(uiPort, confirmed, false) && confirmed) {
+        FileLib::Remove((size_t)index);
+        uiPort.Write(TITLE_PREFIX "DELETED\r\n");
+    }
+}
+
+void CompactLibrary(Port& uiPort)
+{
+    bool confirmed = false;
+    uiPort.Write(TITLE_PREFIX "COMPACTING REWRITES THE LIBRARY IN FLASH. DO NOT POWER OFF UNTIL DONE.\r\n"
+                 INPUT_PROMPT "CONTINUE? (y/n): ");
+    if (!GetYesNo(uiPort, confirmed, false) || !confirmed) {
+        return;
+    }
+
+    // Files move during compaction, so a mounted library tape must be unmounted.
+    if (PaperTapeReader::IsMounted() && FileLib::IsLibraryData(PaperTapeReader::TapeDataBuf())) {
+        PaperTapeReader::Unmount();
+        uiPort.Write(TITLE_PREFIX "PAPER TAPE UNMOUNTED\r\n");
+    }
+
+    size_t reclaimed = FileLib::Compact([](void * ctx) { ((Port *)ctx)->Write('.'); }, &uiPort);
+    uiPort.Printf("\r\n" TITLE_PREFIX "COMPACTED: %u bytes reclaimed, up to %u bytes free\r\n",
+        (unsigned)reclaimed, (unsigned)FileLib::FreeSpace());
+}
+
+bool GetString(Port& uiPort, char * buf, size_t bufSize)
+{
+    size_t len = 0;
+    char ch;
+
+    buf[0] = 0;
+
+    while (true) {
+        // Update the state of the activity LEDs
+        ActivityLED::UpdateState();
+
+        // Update the status of the SCL port
+        gSCLPort.UpdateState();
+
+        // If talking to the HostPort, and there is no USB host connected, abort input.
+        if (&uiPort == &gHostPort && !gHostPort.IsConnected()) {
+            return false;
+        }
+
+        if (!uiPort.TryRead(ch)) {
+            continue;
+        }
+
+        if (ch == CTRL_C || ch == '\e') {
+            uiPort.Write("^C\r\n");
+            buf[0] = 0;
+            return false;
+        }
+        if (ch == '\r') {
+            uiPort.Write("\r\n");
+            return true;
+        }
+        if ((ch == BS || ch == DEL) && len > 0) {
+            uiPort.Write(RUBOUT);
+            buf[--len] = 0;
+        }
+        else if (isprint((unsigned char)ch) && len + 1 < bufSize) {
+            uiPort.Write(ch);
+            buf[len++] = ch;
+            buf[len] = 0;
+        }
+    }
 }
 
 void SettingsMenu(Port& uiPort)
