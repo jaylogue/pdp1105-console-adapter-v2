@@ -25,6 +25,9 @@ SCLPort gSCLPort;
 SerialConfig SCLPort::sConfig = { SCL_DEFAULT_BAUD_RATE, 8, 2, SerialConfig::PARITY_NONE };
 bool SCLPort::sReaderRunRequested;
 uint64_t SCLPort::sRXInactiveTime;
+volatile uint8_t SCLPort::sRXBuf[SCLPort::kRXBufSize];
+volatile uint32_t SCLPort::sRXHead;
+volatile uint32_t SCLPort::sRXTail;
 
 void SCLPort::Init(void)
 {
@@ -33,6 +36,12 @@ void SCLPort::Init(void)
     uart_set_fifo_enabled(SCL_UART, true);
     gpio_set_function(SCL_UART_RX_PIN, UART_FUNCSEL_NUM(SCL_UART, SCL_UART_RX_PIN));
     gpio_set_function(SCL_UART_TX_PIN, UART_FUNCSEL_NUM(SCL_UART, SCL_UART_TX_PIN));
+
+    // Receive characters via interrupt into a ring buffer
+    uint uartIRQ = (SCL_UART == uart0) ? UART0_IRQ : UART1_IRQ;
+    irq_set_exclusive_handler(uartIRQ, HandleUARTIRQ);
+    irq_set_enabled(uartIRQ, true);
+    uart_set_irq_enables(SCL_UART, true, false);
 
     // Setup the SCL clock generator
     uint slice = pwm_gpio_to_slice_num(SCL_CLOCK_PIN);
@@ -164,6 +173,19 @@ void SCLPort::ConfigSCLClock(uint32_t bitRate)
     // Set the PWM comparator value (a.k.a. "level") to half the wrap
     // value (i.e. 50% duty cycle).
     pwm_set_gpio_level(SCL_CLOCK_PIN, (pwmWrapValue + 1) / 2);
+}
+
+void SCLPort::HandleUARTIRQ(void)
+{
+    while (uart_is_readable(SCL_UART)) {
+        uint8_t ch = (uint8_t)uart_get_hw(SCL_UART)->dr;
+        uint32_t next = (sRXHead + 1) & (kRXBufSize - 1);
+        if (next != sRXTail) {
+            sRXBuf[sRXHead] = ch;
+            __compiler_memory_barrier();
+            sRXHead = next;
+        }
+    }
 }
 
 void SCLPort::HandleReaderRunIRQ(void)

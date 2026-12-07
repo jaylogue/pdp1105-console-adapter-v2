@@ -51,6 +51,14 @@ private:
     static bool sReaderRunRequested;
     static uint64_t sRXInactiveTime;
 
+    // Receive ring buffer, filled from the UART interrupt so that characters
+    // are not lost (FIFO overrun) while the main loop is busy elsewhere.
+    static constexpr uint32_t kRXBufSize = 2048;   // must be a power of 2
+    static volatile uint8_t sRXBuf[kRXBufSize];
+    static volatile uint32_t sRXHead;
+    static volatile uint32_t sRXTail;
+
+    static void HandleUARTIRQ(void);
     static void ConfigSCLClock(uint32_t bitRate);
     static void HandleReaderRunIRQ(void);
 };
@@ -74,17 +82,19 @@ inline void SCLPort::ClearReaderRunRequested(void)
 
 inline char SCLPort::Read(void)
 {
-    char ch = uart_getc(SCL_UART);
-    sRXInactiveTime = 0;
-    ActivityLED::TxActive();
-    ActivityLED::SysActive();
+    char ch;
+    while (!TryRead(ch)) {
+        tight_loop_contents();
+    }
     return ch;
 }
 
 inline bool SCLPort::TryRead(char& ch)
 {
-    if (uart_is_readable(SCL_UART)) {
-        ch = uart_getc(SCL_UART);
+    if (sRXTail != sRXHead) {
+        ch = (char)sRXBuf[sRXTail];
+        __compiler_memory_barrier();
+        sRXTail = (sRXTail + 1) & (kRXBufSize - 1);
         sRXInactiveTime = 0;
         ActivityLED::TxActive();
         ActivityLED::SysActive();
